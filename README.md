@@ -2,6 +2,13 @@
 
 **Road Hazard Intelligence, Atomic Spatial-Visual Deduplication & Roughness Telemetry Platform**
 
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Render-0b6e7f?style=for-the-badge)](https://roadwatch-ai-huv6.onrender.com)
+[![API Docs](https://img.shields.io/badge/Swagger_Docs-/docs-16a1b8?style=for-the-badge)](https://roadwatch-ai-huv6.onrender.com/docs)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
+
+> **Live Public App (anyone can open & upload images):** https://roadwatch-ai-huv6.onrender.com  
+> *(Note: Render free-tier instances sleep after inactivity, so the first request after a pause may take ~30–50 seconds to wake up.)*
+
 RoadWatch AI is an original, clean-architecture FastAPI platform inspired by hybrid edge-cloud road-monitoring systems. It analyzes uploaded road imagery, deduplicates multi-user hazard reports using a three-stage spatial + heading + cosine similarity pipeline, computes numerically stable Z-axis road roughness indices via Welford's online algorithm, and gates civic alerts with a 48-hour geospatial cooldown.
 
 > **Honest Inference & Deployment Scope**
