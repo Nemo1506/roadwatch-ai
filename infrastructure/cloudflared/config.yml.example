@@ -1,0 +1,15 @@
+# Cloudflare Tunnel Configuration Template for RoadWatch AI Hybrid Edge-Cloud Mode
+# Install cloudflared, authenticate with `cloudflared tunnel login`, then create a tunnel:
+#   cloudflared tunnel create roadwatch-edge
+# Replace <TUNNEL_ID> and <YOUR_DOMAIN> with your own values.
+
+tunnel: <TUNNEL_ID>
+credentials-file: /path/to/<TUNNEL_ID>.json
+
+ingress:
+  - hostname: api.<YOUR_DOMAIN>
+    service: http://127.0.0.1:8000
+    originRequest:
+      noTLSVerify: false
+      connectTimeout: 15s
+  - service: http_status:404

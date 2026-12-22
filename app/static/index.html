@@ -1,0 +1,508 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RoadWatch AI — Road Hazard Intelligence &amp; Deduplication Console</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b6e7f'/%3E%3Ctext x='50%25' y='55%25' font-family='sans-serif' font-size='28' font-weight='800' fill='white' text-anchor='middle' dominant-baseline='middle'%3ERW%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">RW</div>
+        <div>
+          <div class="brand-title">RoadWatch AI</div>
+          <div class="brand-sub">Hazard Ops Console</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Primary">
+        <button class="nav-btn active" data-tab="analyze" type="button">Analyze &amp; Upload</button>
+        <button class="nav-btn" data-tab="map" type="button">Hazard Map</button>
+        <button class="nav-btn" data-tab="detections" type="button">Detections &amp; Dedup</button>
+        <button class="nav-btn" data-tab="roughness" type="button">Roughness Telemetry</button>
+        <button class="nav-btn" data-tab="alerts" type="button">Civic Alerts</button>
+        <button class="nav-btn" data-tab="architecture" type="button">Architecture</button>
+      </nav>
+
+      <div class="sidebar-card">
+        <div class="sidebar-card-title">Active Runtime</div>
+        <div id="engine-badge" class="status-chip">Loading engine...</div>
+        <p class="sidebar-hint">
+          Local runs use classical OpenCV + 96-D descriptors on SQLite. Production
+          PostGIS + pgvector RPC &amp; Linux/Colab PyTorch adapter are bundled.
+        </p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Analyze &amp; Upload</h1>
+          <p id="page-subtitle" class="muted">
+            Upload a road photo to detect depression candidates, generate a contrast heatmap,
+            and test atomic spatial + visual deduplication.
+          </p>
+        </div>
+        <div class="topbar-actions">
+          <button id="refresh-btn" class="btn btn-ghost" type="button">Refresh Data</button>
+          <a class="btn btn-ghost" href="/docs" target="_blank" rel="noopener">OpenAPI Docs</a>
+        </div>
+      </header>
+
+      <section class="kpi-row" aria-label="Platform metrics">
+        <article class="kpi">
+          <span class="kpi-label">Total Reports</span>
+          <strong id="kpi-total">0</strong>
+          <span class="kpi-sub">Including merged duplicates</span>
+        </article>
+        <article class="kpi">
+          <span class="kpi-label">Unique Hazards</span>
+          <strong id="kpi-unique">0</strong>
+          <span class="kpi-sub">Active deduplicated pins</span>
+        </article>
+        <article class="kpi">
+          <span class="kpi-label">Duplicates Merged</span>
+          <strong id="kpi-merged">0</strong>
+          <span class="kpi-sub">Radius + heading + cosine</span>
+        </article>
+        <article class="kpi">
+          <span class="kpi-label">High / Critical</span>
+          <strong id="kpi-severe">0</strong>
+          <span class="kpi-sub">Priority remediation queue</span>
+        </article>
+        <article class="kpi">
+          <span class="kpi-label">Avg Roughness <span class="no-caps">(σz)</span></span>
+          <strong id="kpi-rough">0.00</strong>
+          <span class="kpi-sub"><span id="kpi-tel-count">0</span> IMU samples</span>
+        </article>
+      </section>
+
+      <!-- TAB 1: ANALYZE -->
+      <section id="tab-analyze" class="tab-panel active">
+        <div class="notice">
+          <strong>Honest Inference Notice:</strong> Local PC mode uses <strong>OpenCV + NumPy heuristic preview</strong>
+          (dark depressions, Canny crack density, and INFERNO relative contrast proxy — not metric depth or RF-DETR).
+          On Linux / Google Colab, switch <code>ROADWATCH_VISION_BACKEND=torch</code>.
+        </div>
+
+        <div class="two-col">
+          <article class="card">
+            <h2>Upload Road Image</h2>
+            <form id="analyze-form" class="form-grid">
+              <div id="dropzone" class="dropzone">
+                <input id="file-input" type="file" name="image" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" required />
+                <div class="dropzone-text">
+                  <strong>Drop a road image here</strong> or click to browse
+                  <span>JPG, JPEG, PNG, or WEBP &middot; max 10 MB</span>
+                </div>
+                <div id="selected-file" class="selected-file"></div>
+              </div>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Latitude</span>
+                  <input id="lat-input" type="number" step="0.000001" value="18.520400" required />
+                </label>
+                <label class="field">
+                  <span>Longitude</span>
+                  <input id="lon-input" type="number" step="0.000001" value="73.856700" required />
+                </label>
+                <label class="field">
+                  <span>Heading (°)</span>
+                  <input id="heading-input" type="number" step="1" min="0" max="359" value="90" required />
+                </label>
+              </div>
+
+              <div class="field-row two">
+                <label class="field">
+                  <span>Reporter / Node</span>
+                  <input id="reporter-input" type="text" maxlength="60" value="patrol-node-01" />
+                </label>
+                <label class="field">
+                  <span>Inspection Note</span>
+                  <input id="note-input" type="text" maxlength="240" placeholder="e.g. FC Road lane 2 after rain" />
+                </label>
+              </div>
+
+              <div class="btn-row">
+                <button id="submit-analyze" class="btn btn-primary" type="submit">Analyze &amp; Run Dedup</button>
+                <button id="gps-btn" class="btn btn-ghost" type="button">Use Browser GPS</button>
+              </div>
+              <div id="analyze-error" class="inline-error" role="alert" hidden></div>
+            </form>
+          </article>
+
+          <article class="card">
+            <h2>Deduplication &amp; Alert Pipeline</h2>
+            <ol class="pipeline-list">
+              <li>
+                <strong>1. Visual Analysis</strong>
+                <span>Extracts depression contours, crack density, overlay &amp; heatmap proxy.</span>
+              </li>
+              <li>
+                <strong>2. L2-Normalized Embedding</strong>
+                <span>96-D descriptor locally (or 2048-D ResNet50 on Linux/Colab) — zero <code>eval()</code>.</span>
+              </li>
+              <li>
+                <strong>3. Atomic 3-Stage Dedup</strong>
+                <span>Haversine ≤ <span id="cfg-radius">8</span> m &middot; Heading ≤ <span id="cfg-heading">45</span>° &middot; Cosine ≥ <span id="cfg-sim">0.85</span> (best match, atomic increment).</span>
+              </li>
+              <li>
+                <strong>4. Civic Alert Gate</strong>
+                <span>48-hour geospatial cooldown prevents duplicate municipal email spam.</span>
+              </li>
+            </ol>
+          </article>
+        </div>
+
+        <article id="result-card" class="card" hidden>
+          <div class="result-head">
+            <div>
+              <h2 id="res-title">Latest Result</h2>
+              <p id="res-meta" class="muted"></p>
+            </div>
+            <div class="badge-group">
+              <span id="res-dedup-badge" class="pill"></span>
+              <span id="res-sev-badge" class="pill"></span>
+            </div>
+          </div>
+
+          <div class="result-stats">
+            <div><span>Candidates</span><strong id="res-cand">0</strong></div>
+            <div><span>Largest Area</span><strong id="res-largest">0%</strong></div>
+            <div><span>Edge / Crack Density</span><strong id="res-edges">0%</strong></div>
+            <div><span>Latency</span><strong id="res-latency">0 ms</strong></div>
+            <div><span>Alert Status</span><strong id="res-alert">—</strong></div>
+          </div>
+
+          <div class="preview-grid">
+            <figure class="preview-box">
+              <img id="res-orig-img" alt="Original uploaded road image" />
+              <figcaption>Original (≤ 1280 px)</figcaption>
+            </figure>
+            <figure class="preview-box">
+              <img id="res-over-img" alt="Annotated heuristic hazard overlay" />
+              <figcaption>Annotated Heuristic Overlay</figcaption>
+            </figure>
+            <figure class="preview-box">
+              <img id="res-heat-img" alt="Relative contrast depression proxy heatmap" />
+              <figcaption>Depression Proxy Heatmap (INFERNO)</figcaption>
+            </figure>
+          </div>
+          <div id="surface3d-wrap" class="surface3d-wrap" hidden>
+            <div class="card-head" style="margin-bottom:8px;">
+              <div>
+                <h3 style="margin:0;font-size:0.96rem;">Interactive 3D Depression Surface Preview (RANSAC Border Plane)</h3>
+                <span id="surface3d-meta" class="muted" style="font-size:0.78rem;">Drag to rotate · relative contrast relief [0, 1] (not metric depth)</span>
+              </div>
+              <label style="font-size:0.8rem;font-weight:700;color:#355066;display:flex;align-items:center;gap:6px;">
+                Depth Scale
+                <input id="surface3d-scale" type="range" min="0.4" max="2.5" step="0.1" value="1.4" />
+              </label>
+            </div>
+            <canvas id="surface3d-canvas" width="900" height="340" aria-label="Interactive 3D road depression surface"></canvas>
+          </div>
+          <p id="res-alert-reason" class="muted small-note"></p>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>Patrol Video Upload &amp; Keyframe Deduplication</h2>
+            <span class="pill pill-dry_run">Max 25 MB · MP4/AVI/MOV/WEBM</span>
+          </div>
+          <form id="video-form" class="form-grid">
+            <div class="field-row two">
+              <label class="field">
+                <span>Patrol Video Clip</span>
+                <input id="video-input" type="file" accept=".mp4,.avi,.mov,.mkv,.webm,video/*" required />
+              </label>
+              <label class="field">
+                <span>Sampled Keyframes (1–12)</span>
+                <input id="video-frames" type="number" min="1" max="12" value="6" />
+              </label>
+            </div>
+            <div class="field-row">
+              <label class="field"><span>Start Lat</span><input id="vid-lat1" type="number" step="0.000001" value="18.520400" /></label>
+              <label class="field"><span>Start Lon</span><input id="vid-lon1" type="number" step="0.000001" value="73.856700" /></label>
+              <label class="field"><span>End Lat</span><input id="vid-lat2" type="number" step="0.000001" value="18.520440" /></label>
+            </div>
+            <div class="btn-row">
+              <button id="video-submit" class="btn btn-primary" type="submit">Process Video Keyframes</button>
+              <span id="video-status" class="muted small-note" style="margin:6px 0 0;"></span>
+            </div>
+          </form>
+          <div id="video-results" class="table-wrap" style="margin-top:12px;" hidden>
+            <table class="table compact">
+              <thead><tr><th>Frame</th><th>Detection</th><th>Severity</th><th>Candidates</th><th>Dedup</th><th>Coords</th><th>Overlay</th></tr></thead>
+              <tbody id="video-tbody"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- TAB 2: MAP -->
+      <section id="tab-map" class="tab-panel">
+        <div class="map-layout">
+          <article class="card map-card">
+            <div class="card-head">
+              <h2>Spatial Hazard &amp; Roughness Map</h2>
+              <div class="legend">
+                <span class="dot critical">Critical</span>
+                <span class="dot high">High</span>
+                <span class="dot moderate">Moderate</span>
+                <span class="dot low">Low</span>
+                <span class="dot imu">IMU Roughness</span>
+              </div>
+            </div>
+            <div id="hazard-map" class="hazard-map"></div>
+          </article>
+
+          <article class="card">
+            <h2>Active Map Feed</h2>
+            <div id="map-feed" class="feed-list">
+              <p class="muted">No hazard reports yet. Upload an image in Analyze &amp; Upload.</p>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 3: DETECTIONS -->
+      <section id="tab-detections" class="tab-panel">
+        <article class="card">
+          <div class="card-head">
+            <h2>Deduplicated Hazard Registry</h2>
+            <select id="severity-filter" class="select-sm" aria-label="Filter by severity">
+              <option value="">All severities</option>
+              <option value="CRITICAL">Critical</option>
+              <option value="HIGH">High</option>
+              <option value="MODERATE">Moderate</option>
+              <option value="LOW">Low</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>File &amp; Note</th>
+                  <th>Coordinates</th>
+                  <th>Heading</th>
+                  <th>Severity</th>
+                  <th>Reports</th>
+                  <th>Candidates</th>
+                  <th>Edge %</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="detections-tbody">
+                <tr><td colspan="9" class="empty">No detections logged yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- TAB 4: ROUGHNESS TELEMETRY -->
+      <section id="tab-roughness" class="tab-panel">
+        <div class="two-col">
+          <article class="card">
+            <h2>Z-Axis Accelerometer Telemetry (Welford σz)</h2>
+            <p class="muted">
+              Computes numerically stable sample standard deviation (<code>ddof=1</code>) of vertical
+              linear acceleration to quantify non-visible road degradation.
+            </p>
+            <form id="telemetry-form" class="form-grid" style="margin-top: 12px;">
+              <div class="field-row">
+                <label class="field">
+                  <span>Latitude</span>
+                  <input id="tel-lat" type="number" step="0.000001" value="18.521000" required />
+                </label>
+                <label class="field">
+                  <span>Longitude</span>
+                  <input id="tel-lon" type="number" step="0.000001" value="73.857200" required />
+                </label>
+                <label class="field">
+                  <span>Speed (km/h)</span>
+                  <input id="tel-speed" type="number" step="0.1" value="32.5" />
+                </label>
+              </div>
+              <label class="field">
+                <span>Raw Z-Axis Samples (comma-separated m/s&sup2;)</span>
+                <input id="tel-samples" type="text" value="0.1, -0.3, 1.8, -2.4, 2.9, -1.7, 0.4, -0.2, 2.1, -1.9" />
+              </label>
+              <div class="btn-row">
+                <button class="btn btn-primary" type="submit">Compute &amp; Log Roughness</button>
+                <button id="sim-telemetry-btn" class="btn btn-ghost" type="button">Simulate Patrol Route (18 pts)</button>
+              </div>
+              <div id="tel-msg" class="small-note muted"></div>
+            </form>
+          </article>
+
+          <article class="card">
+            <h2>Roughness Profile Chart</h2>
+            <div class="chart-wrap">
+              <canvas id="roughness-canvas" width="560" height="220" aria-label="Roughness chart"></canvas>
+            </div>
+            <div class="legend" style="margin-top: 10px;">
+              <span class="pill pill-low">SMOOTH &lt; 0.5</span>
+              <span class="pill pill-moderate">FAIR 0.5–1.1</span>
+              <span class="pill pill-high">ROUGH 1.1–2.0</span>
+              <span class="pill pill-critical">SEVERE ≥ 2.0</span>
+            </div>
+          </article>
+        </div>
+
+        <article class="card">
+          <h2>Recent Telemetry Logs</h2>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Session</th>
+                  <th>Coordinates</th>
+                  <th>Roughness <span class="no-caps">(σz)</span></th>
+                  <th>Samples</th>
+                  <th>Grade</th>
+                  <th>Speed</th>
+                  <th>Device</th>
+                </tr>
+              </thead>
+              <tbody id="telemetry-tbody">
+                <tr><td colspan="7" class="empty">No IMU telemetry yet. Submit samples or simulate a patrol route.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- TAB 5: ALERTS -->
+      <section id="tab-alerts" class="tab-panel">
+        <div class="two-col">
+          <article class="card">
+            <h2>Complaint Desk (OPEN → REPORTED → RESOLVED)</h2>
+            <form id="complaint-form" class="form-grid">
+              <div class="field-row two">
+                <label class="field">
+                  <span>Complaint Title</span>
+                  <input id="comp-title" type="text" minlength="3" maxlength="120" placeholder="e.g. Deep pothole near bus stop" required />
+                </label>
+                <label class="field">
+                  <span>Priority</span>
+                  <select id="comp-priority" class="select-sm" style="width:100%;padding:9px 11px;">
+                    <option value="CRITICAL">CRITICAL</option>
+                    <option value="HIGH" selected>HIGH</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="LOW">LOW</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field">
+                <span>Description</span>
+                <input id="comp-desc" type="text" minlength="3" maxlength="600" placeholder="Lane details, hazard risk, suggested dispatch note" required />
+              </label>
+              <div class="field-row two">
+                <label class="field">
+                  <span>Linked Detection ID (optional)</span>
+                  <input id="comp-det-id" type="number" min="1" placeholder="e.g. 2" />
+                </label>
+                <label class="field">
+                  <span>Assigned Team</span>
+                  <input id="comp-assigned" type="text" value="municipal-desk" />
+                </label>
+              </div>
+              <div class="btn-row">
+                <button class="btn btn-primary" type="submit">Create Complaint</button>
+                <span id="comp-msg" class="muted small-note" style="margin:6px 0 0;"></span>
+              </div>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h2>Active Complaints</h2>
+              <select id="comp-filter" class="select-sm" aria-label="Filter complaints">
+                <option value="">All statuses</option>
+                <option value="OPEN">OPEN</option>
+                <option value="REPORTED">REPORTED</option>
+                <option value="RESOLVED">RESOLVED</option>
+              </select>
+            </div>
+            <div id="complaints-list" class="feed-list" style="max-height:300px;">
+              <p class="muted">No complaints filed yet.</p>
+            </div>
+          </article>
+        </div>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>Civic Alert Audit Log (48h Cooldown Gate)</h2>
+            <span id="smtp-status-chip" class="status-chip light">Dry-run mode</span>
+          </div>
+          <p class="muted" style="margin-bottom: 12px;">
+            Only new (non-merged) <strong>HIGH</strong> or <strong>CRITICAL</strong> hazards outside the
+            geospatial cooldown window trigger dispatch. SMTP stays off until <code>ENABLE_EMAIL_ALERTS=true</code>.
+          </p>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>Detection</th>
+                  <th>Severity</th>
+                  <th>Status</th>
+                  <th>Coordinates</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody id="alerts-tbody">
+                <tr><td colspan="6" class="empty">No alert decisions recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- TAB 6: ARCHITECTURE -->
+      <section id="tab-architecture" class="tab-panel">
+        <div class="two-col">
+          <article class="card">
+            <h2>How RoadWatch AI Improves the Reference Design</h2>
+            <ul class="bullet-list">
+              <li><strong>Zero <code>eval()</code>:</strong> Strict JSON embedding decoding locally + native <code>pgvector</code> <code>&lt;=&gt;</code> operator in <code>database/postgis_pgvector.sql</code>.</li>
+              <li><strong>Best-Match Atomic Dedup:</strong> Selects highest cosine similarity (not first match) and increments <code>report_count</code> atomically inside a transaction (<code>FOR UPDATE</code> in Postgres).</li>
+              <li><strong>Welford's Algorithm:</strong> Replaces naive sum-of-squares std dev with numerically stable sample std dev (<code>ddof=1</code>).</li>
+              <li><strong>Safe Config &amp; CORS:</strong> Zero hardcoded personal paths, explicit CORS allowlist, and dry-run alert logging by default.</li>
+              <li><strong>Complete Migrations:</strong> Includes both <code>upsert_detection_dedup()</code> and <code>check_recent_complaint()</code> in SQL.</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <h2>Local vs. Production Stack</h2>
+            <div class="table-wrap">
+              <table class="table compact">
+                <thead>
+                  <tr><th>Layer</th><th>Local PC</th><th>Linux / Cloud Deploy</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>API</td><td>FastAPI + Uvicorn</td><td>FastAPI + Docker (Render / HF)</td></tr>
+                  <tr><td>Detection</td><td>OpenCV Heuristics</td><td>RF-DETR / SegFormer / Depth V2</td></tr>
+                  <tr><td>Embeddings</td><td>96-D L2 Descriptor</td><td>ResNet50 (2048-D)</td></tr>
+                  <tr><td>Database</td><td>SQLite (WAL + tx)</td><td>PostgreSQL + PostGIS + pgvector</td></tr>
+                  <tr><td>Alerts</td><td>DRY_RUN + 48h gate</td><td>SMTP + 48h PostGIS cooldown</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
